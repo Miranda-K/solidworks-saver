@@ -12,8 +12,6 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
-using System.Text;
 using System.Threading;
 
 public static class Program
@@ -54,7 +52,7 @@ public static class Program
             string root = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
                 "SolidWorks AutoSave Backups");
-            var saver = new AutoSaver(root, backups, Log);
+            var saver = new AutoSaver(new BackupStore(root, backups), Log);
 
             Log("Auto-save is on. Saving every " + minutes + " min, keeping " + backups + " backups per file.");
             Log("Backups: " + root);
@@ -140,15 +138,13 @@ public class AutoSaver
 {
     const int SaveSilently = 1; // swSaveAsOptions_Silent
 
-    readonly string backupRoot;
-    readonly int keep;
+    readonly BackupStore backups;
     readonly Action<string> log;
     readonly Dictionary<string, string> lastNotice = new Dictionary<string, string>();
 
-    public AutoSaver(string backupRoot, int keep, Action<string> log)
+    public AutoSaver(BackupStore backups, Action<string> log)
     {
-        this.backupRoot = backupRoot;
-        this.keep = keep;
+        this.backups = backups;
         this.log = log;
     }
 
@@ -213,20 +209,20 @@ public class AutoSaver
                 return false;
             }
 
-            backup = BackUp(doc.Path);
+            backup = backups.BackUp(doc.Path);
 
             int errors = 0, warnings = 0;
             bool ok = (bool)doc.Model.Save3(SaveSilently, ref errors, ref warnings);
             if (!ok)
             {
-                Discard(backup);
+                BackupStore.Discard(backup);
                 Notice(doc.Path, "Could not save " + name + " (SolidWorks error code " + errors + "). Will retry.");
                 return false;
             }
         }
         catch (Exception e)
         {
-            Discard(backup);
+            BackupStore.Discard(backup);
             Notice(doc.Path, "Could not save " + name + ". Will retry. (" + e.Message + ")");
             return false;
         }
@@ -235,64 +231,13 @@ public class AutoSaver
         log("Saved " + name);
         try
         {
-            if (backup != null) Prune(backup);
+            if (backup != null) backups.Prune(backup);
         }
         catch (Exception e)
         {
             log("Could not remove old backups of " + name + ". (" + e.Message + ")");
         }
         return true;
-    }
-
-    // Copies the version on disk, which is the one the save is about to replace.
-    string BackUp(string path)
-    {
-        if (!File.Exists(path)) return null;
-
-        string folder = Path.Combine(backupRoot, Path.GetFileName(path) + " " + ShortHash(Path.GetDirectoryName(path)));
-        Directory.CreateDirectory(folder);
-        string stamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss-fff", CultureInfo.InvariantCulture);
-        string target = Path.Combine(folder,
-            Path.GetFileNameWithoutExtension(path) + "_" + stamp + Path.GetExtension(path));
-
-        try
-        {
-            // SolidWorks has the file open, so allow sharing.
-            using (var from = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            using (var to = new FileStream(target, FileMode.CreateNew, FileAccess.Write))
-                from.CopyTo(to);
-        }
-        catch
-        {
-            Discard(target);
-            throw;
-        }
-        return target;
-    }
-
-    void Prune(string newest)
-    {
-        string extension = Path.GetExtension(newest);
-        string stamped = Path.GetFileNameWithoutExtension(newest);
-        string prefix = stamped.Substring(0, stamped.Length - "yyyy-MM-dd_HH-mm-ss-fff".Length);
-
-        var old = Directory.GetFiles(Path.GetDirectoryName(newest))
-            .Where(f => Path.GetFileName(f).Length == Path.GetFileName(newest).Length
-                && Path.GetFileName(f).StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
-                && f.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(f => f, StringComparer.OrdinalIgnoreCase)
-            .Skip(keep);
-        foreach (string file in old) File.Delete(file);
-    }
-
-    static void Discard(string backup)
-    {
-        try
-        {
-            if (backup != null) File.Delete(backup);
-        }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
     }
 
     // Logs a message once, not on every retry.
@@ -311,16 +256,6 @@ public class AutoSaver
             case ".SLDASM": return 1;
             case ".SLDDRW": return 2;
             default: return 0;
-        }
-    }
-
-    // Keeps same-named files from different folders apart.
-    static string ShortHash(string text)
-    {
-        using (var sha = SHA256.Create())
-        {
-            byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes((text ?? "").ToUpperInvariant()));
-            return BitConverter.ToString(hash, 0, 4).Replace("-", "").ToLowerInvariant();
         }
     }
 }
