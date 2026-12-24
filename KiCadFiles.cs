@@ -107,7 +107,8 @@ public class KiCadFiles
         return folders.Where(f => f != null);
     }
 
-    // The folder and everything under it, without hidden folders and links.
+    // The folder and everything under it, without hidden folders. OneDrive folders
+    // can look like links, so links are followed and the depth limit stops any loops.
     static IEnumerable<string> Folders(string folder, int depth)
     {
         yield return folder;
@@ -124,7 +125,7 @@ public class KiCadFiles
         foreach (DirectoryInfo child in children)
         {
             if (child.Name.StartsWith(".", StringComparison.Ordinal) || child.Name == "node_modules") continue;
-            if ((child.Attributes & (FileAttributes.Hidden | FileAttributes.ReparsePoint)) != 0) continue;
+            if ((child.Attributes & FileAttributes.Hidden) != 0) continue;
             foreach (string found in Folders(child.FullName, depth + 1)) yield return found;
         }
     }
