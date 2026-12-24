@@ -3,8 +3,10 @@ rem Builds SwAutoSave.exe with the C# compiler built into Windows, then starts i
 rem Change these two numbers if you like: minutes between saves, backups kept per file.
 set MINUTES=5
 set BACKUPS=30
+rem Folder with your KiCad projects. Leave empty to look in Documents. No quotes or trailing backslash.
+set KICAD_FOLDER=
 
-title SolidWorks AutoSave
+title SolidWorks and KiCad AutoSave
 cd /d "%~dp0"
 set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if not exist "%CSC%" set "CSC=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe"
@@ -27,5 +29,5 @@ if errorlevel 1 (
 )
 
 :run
-SwAutoSave.exe %MINUTES% %BACKUPS%
+SwAutoSave.exe %MINUTES% %BACKUPS% "%KICAD_FOLDER%"
 pause
