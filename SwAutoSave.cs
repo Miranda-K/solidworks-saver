@@ -52,72 +52,77 @@ public static class Program
             string root = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
                 "SolidWorks AutoSave Backups");
-            var saver = new AutoSaver(new BackupStore(root, backups), Log);
+            var savers = new CadSaver[] { new SolidWorksSaver(new BackupStore(root, backups), Log) };
 
             Log("Auto-save is on. Saving every " + minutes + " min, keeping " + backups + " backups per file.");
             Log("Backups: " + root);
             Log("Leave this window open (you can minimize it). Close it to stop auto-saving.");
 
-            Run(saver, TimeSpan.FromMinutes(minutes));
+            Run(savers, TimeSpan.FromMinutes(minutes));
             GC.KeepAlive(mutex);
         }
         return 0;
     }
 
-    static void Run(AutoSaver saver, TimeSpan interval)
+    // Each program has its own schedule, so one being busy does not affect the other.
+    class Job
     {
-        DateTime due = DateTime.UtcNow + interval;
-        bool? connected = null;
+        public CadSaver Saver;
+        public DateTime Due;
+        public bool? Running;
+    }
+
+    static void Run(IEnumerable<CadSaver> savers, TimeSpan interval)
+    {
+        var jobs = savers.Select(s => new Job { Saver = s, Due = DateTime.UtcNow + interval }).ToList();
 
         while (true)
         {
             Thread.Sleep(PollSeconds * 1000);
 
-            DateTime now = DateTime.UtcNow;
-            if (now < due) continue;
-            if (IdleTime() < TimeSpan.FromSeconds(IdleSeconds) &&
-                now < due.AddSeconds(MaxIdleWaitSeconds)) continue;
+            bool ran = false;
+            foreach (Job job in jobs)
+            {
+                DateTime now = DateTime.UtcNow;
+                if (now < job.Due) continue;
+                if (IdleTime() < TimeSpan.FromSeconds(IdleSeconds) &&
+                    now < job.Due.AddSeconds(MaxIdleWaitSeconds)) continue;
 
-            bool found = false, finished = true;
-            try
-            {
-                finished = SaveOnce(saver, out found);
-            }
-            catch (Exception e)
-            {
-                // Usually SolidWorks is busy or has a dialog open.
-                found = true;
-                finished = false;
-                Log("SolidWorks is busy, will try again shortly. (" + e.Message + ")");
+                RunJob(job, interval);
+                ran = true;
             }
 
-            if (connected != found)
+            if (ran)
             {
-                Log(found ? "Connected to SolidWorks." : "SolidWorks is not running. Waiting for it.");
-                connected = found;
+                // Let go of SolidWorks between saves so it can close normally.
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
             }
-            due = DateTime.UtcNow + (finished ? interval : TimeSpan.FromSeconds(RetrySeconds));
-
-            // Let go of SolidWorks between saves so it can close normally.
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
         }
     }
 
-    static bool SaveOnce(AutoSaver saver, out bool found)
+    static void RunJob(Job job, TimeSpan interval)
     {
-        object app;
+        string name = job.Saver.Name;
+        bool running = false, finished = true;
         try
         {
-            app = Marshal.GetActiveObject("SldWorks.Application");
+            finished = job.Saver.SaveAll(out running);
         }
-        catch (COMException)
+        catch (Exception e)
         {
-            found = false;
-            return true;
+            // Usually the program is busy or has a dialog open.
+            running = true;
+            finished = false;
+            Log(name + " is busy, will try again shortly. (" + e.Message + ")");
         }
-        found = true;
-        return saver.SaveAll(app);
+
+        if (job.Running != running)
+        {
+            Log(running ? "Connected to " + name + "." : name + " is not running. Waiting for it.");
+            job.Running = running;
+        }
+        job.Due = DateTime.UtcNow + (finished ? interval : TimeSpan.FromSeconds(RetrySeconds));
     }
 
     static TimeSpan IdleTime()
@@ -131,131 +136,5 @@ public static class Program
     static void Log(string message)
     {
         Console.WriteLine(DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture) + "  " + message);
-    }
-}
-
-public class AutoSaver
-{
-    const int SaveSilently = 1; // swSaveAsOptions_Silent
-
-    readonly BackupStore backups;
-    readonly Action<string> log;
-    readonly Dictionary<string, string> lastNotice = new Dictionary<string, string>();
-
-    public AutoSaver(BackupStore backups, Action<string> log)
-    {
-        this.backups = backups;
-        this.log = log;
-    }
-
-    class Doc
-    {
-        public dynamic Model;
-        public string Path;
-    }
-
-    // Returns false if a changed file still needs saving and should be retried soon.
-    public bool SaveAll(dynamic app)
-    {
-        object result = app.GetDocuments();
-        var models = result as Array;
-        if (models == null) return true;
-
-        var changed = new List<Doc>();
-        foreach (object item in models)
-        {
-            dynamic model = item;
-            if (!(bool)model.GetSaveFlag()) continue;
-
-            string path = (string)model.GetPathName();
-            if (string.IsNullOrEmpty(path))
-            {
-                string title = (string)model.GetTitle();
-                Notice("new:" + title, "\"" + title + "\" has never been saved. Press Ctrl+S once to name it, then auto-save takes over.");
-                continue;
-            }
-            if ((bool)model.IsOpenedReadOnly())
-            {
-                Notice(path, Path.GetFileName(path) + " is read-only, skipping it.");
-                continue;
-            }
-            changed.Add(new Doc { Model = model, Path = path });
-        }
-
-        // Saving an assembly or drawing can also save the parts it uses. Parts go first so
-        // each one is backed up, and assemblies wait if a part could not be saved yet.
-        bool allSaved = true;
-        foreach (Doc doc in changed.OrderBy(d => Rank(d.Path)))
-        {
-            if (!allSaved && Rank(doc.Path) > 0) break;
-            if (!SaveOne(doc)) allSaved = false;
-        }
-        return allSaved;
-    }
-
-    bool SaveOne(Doc doc)
-    {
-        string name = Path.GetFileName(doc.Path);
-        string backup = null;
-        try
-        {
-            // An assembly saved earlier in this round may have saved this file already.
-            if (!(bool)doc.Model.GetSaveFlag()) return true;
-
-            object sketch = doc.Model.GetActiveSketch2();
-            if (sketch != null)
-            {
-                Notice(doc.Path, name + " has a sketch open. It will be saved when you exit the sketch.");
-                return false;
-            }
-
-            backup = backups.BackUp(doc.Path);
-
-            int errors = 0, warnings = 0;
-            bool ok = (bool)doc.Model.Save3(SaveSilently, ref errors, ref warnings);
-            if (!ok)
-            {
-                BackupStore.Discard(backup);
-                Notice(doc.Path, "Could not save " + name + " (SolidWorks error code " + errors + "). Will retry.");
-                return false;
-            }
-        }
-        catch (Exception e)
-        {
-            BackupStore.Discard(backup);
-            Notice(doc.Path, "Could not save " + name + ". Will retry. (" + e.Message + ")");
-            return false;
-        }
-
-        lastNotice.Remove(doc.Path);
-        log("Saved " + name);
-        try
-        {
-            if (backup != null) backups.Prune(backup);
-        }
-        catch (Exception e)
-        {
-            log("Could not remove old backups of " + name + ". (" + e.Message + ")");
-        }
-        return true;
-    }
-
-    // Logs a message once, not on every retry.
-    void Notice(string key, string message)
-    {
-        string previous;
-        if (lastNotice.TryGetValue(key, out previous) && previous == message) return;
-        lastNotice[key] = message;
-        log(message);
-    }
-
-    static int Rank(string path)
-    {
-        switch ((Path.GetExtension(path) ?? "").ToUpperInvariant())
-        {
-            case ".SLDASM": return 1;
-            case ".SLDDRW": return 2;
-            default: return 0;
-        }
     }
 }
