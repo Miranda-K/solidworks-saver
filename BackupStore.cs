@@ -23,7 +23,7 @@ public class BackupStore
     {
         if (!File.Exists(path)) return null;
 
-        string folder = Path.Combine(root, Path.GetFileName(path) + " " + ShortHash(Path.GetDirectoryName(path)));
+        string folder = FolderFor(path);
         Directory.CreateDirectory(folder);
         string stamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss-fff", CultureInfo.InvariantCulture);
         string target = Path.Combine(folder,
@@ -42,6 +42,35 @@ public class BackupStore
             throw;
         }
         return target;
+    }
+
+    // Like BackUp, but makes no copy if the newest backup already matches the file.
+    // Returns null when no copy was made.
+    public string BackUpIfChanged(string path)
+    {
+        string newest = NewestBackup(path);
+        return newest != null && SameContent(path, newest) ? null : BackUp(path);
+    }
+
+    string NewestBackup(string path)
+    {
+        string folder = FolderFor(path);
+        if (!Directory.Exists(folder)) return null;
+        return Directory.GetFiles(folder).OrderByDescending(f => f, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
+    }
+
+    static bool SameContent(string a, string b)
+    {
+        if (new FileInfo(a).Length != new FileInfo(b).Length) return false;
+        using (var sha = SHA256.Create())
+        using (var first = new FileStream(a, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        using (var second = new FileStream(b, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            return sha.ComputeHash(first).SequenceEqual(sha.ComputeHash(second));
+    }
+
+    string FolderFor(string path)
+    {
+        return Path.Combine(root, Path.GetFileName(path) + " " + ShortHash(Path.GetDirectoryName(path)));
     }
 
     public void Prune(string newest)
