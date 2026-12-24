@@ -1,8 +1,9 @@
-// SolidWorks auto-save. Runs beside SolidWorks and saves changed files on a timer.
+// SolidWorks and KiCad auto-save. Runs beside them and saves changed files on a timer.
 // Before each save, the previous version is copied to
 //   Documents\SolidWorks AutoSave Backups
+//   Documents\KiCad AutoSave Backups
 //
-// Usage: SwAutoSave.exe [minutes between saves] [backups to keep per file]
+// Usage: SwAutoSave.exe [minutes between saves] [backups to keep per file] [KiCad projects folder]
 //
 // Written for the C# 5 compiler that ships with Windows, so nothing needs installing.
 
@@ -36,7 +37,7 @@ public static class Program
         if ((args.Length > 0 && (!int.TryParse(args[0], out minutes) || minutes < 1 || minutes > 1440)) ||
             (args.Length > 1 && (!int.TryParse(args[1], out backups) || backups < 1)))
         {
-            Console.WriteLine("Usage: SwAutoSave.exe [minutes, 1 to 1440] [backups to keep, 1 or more]");
+            Console.WriteLine("Usage: SwAutoSave.exe [minutes, 1 to 1440] [backups to keep, 1 or more] [KiCad projects folder]");
             return 1;
         }
 
@@ -49,13 +50,25 @@ public static class Program
                 return 1;
             }
 
-            string root = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-                "SolidWorks AutoSave Backups");
-            var savers = new CadSaver[] { new SolidWorksSaver(new BackupStore(root, backups), Log) };
+            string documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            string solidWorksRoot = Path.Combine(documents, "SolidWorks AutoSave Backups");
+            string kiCadRoot = Path.Combine(documents, "KiCad AutoSave Backups");
+            string kiCadFolder = args.Length > 2 && args[2].Trim() != "" ? args[2] : documents;
+            if (!Directory.Exists(kiCadFolder))
+            {
+                Console.WriteLine("The KiCad projects folder does not exist: " + kiCadFolder);
+                return 1;
+            }
+
+            var savers = new CadSaver[]
+            {
+                new SolidWorksSaver(new BackupStore(solidWorksRoot, backups), Log),
+                new KiCadSaver(new BackupStore(kiCadRoot, backups), kiCadFolder, Log)
+            };
 
             Log("Auto-save is on. Saving every " + minutes + " min, keeping " + backups + " backups per file.");
-            Log("Backups: " + root);
+            Log("Backups: " + solidWorksRoot);
+            Log("         " + kiCadRoot);
             Log("Leave this window open (you can minimize it). Close it to stop auto-saving.");
 
             Run(savers, TimeSpan.FromMinutes(minutes));
